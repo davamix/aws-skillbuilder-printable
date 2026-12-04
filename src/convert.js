@@ -112,17 +112,33 @@ function clean(s) {
   return String(s ?? '').replace(/ /g, ' ').replace(/[ \t]+/g, ' ').trim();
 }
 
-/** The source sometimes glues paragraphs together: "users.Ease of use" -> "users. Ease of use". */
+/**
+ * The source sometimes glues paragraphs and list items together:
+ * "users.Ease of use", "criteria:Create backups", "(OU)In AWS", "member accountAn organizational unit".
+ * The colon rule leaves names alone: "re:Post" (short prefix), "aws:SourceIp", "s3:GetObject" (CamelCase).
+ */
 function unglue(s) {
-  return s.replace(/([a-z)])([.?!])([A-Z][a-z])/g, '$1$2 $3');
+  return s
+    .replace(/([a-z)])([.?!])([A-Z][a-z])/g, '$1$2 $3')
+    .replace(/([a-z]{3,}):([A-Z][a-z]+)(?=[\s,.;!?)]|$)/g, '$1: $2')
+    .replace(/\)([A-Z][a-z])/g, ') $1')
+    .replace(/([a-z]{2})(An?|The)(?= [a-z])/g, '$1 $2');
 }
 
-/** Question-level feedback is often an authoring placeholder ("That's correct! Paragraph text = 17pt…"). */
+/**
+ * Question-level feedback is often an authoring placeholder ("That's correct! Paragraph text = 17pt…",
+ * "[make sure this is 17pt]"). A real explanation loses its "That is correct!" opener: in an answer key
+ * it is read whatever was chosen.
+ */
 function meaningfulFeedback(s) {
   const t = clean(s);
-  if (!t || /paragraph text\s*=|^that.s (in)?correct[.!]?$/i.test(t)) return '';
-  return t;
+  if (!t || /paragraph text\s*=|\b17pt\b|^\[[^\]]*\]$|^(that.s |that is )?(in)?correct[.!]?$/i.test(t)) return '';
+  return t.replace(/^(that.s |that is )?correct[.!]\s*/i, '');
 }
+
+/** Same text, ignoring case, spacing and punctuation (for duplicate checks). */
+const sameText = (a, b) => !!a && !!b && a.toLowerCase().replace(/[^a-z0-9]/g, '') === b.toLowerCase().replace(/[^a-z0-9]/g, '');
+const containsText = (a, b) => !!a && !!b && a.toLowerCase().replace(/[^a-z0-9]/g, '').includes(b.toLowerCase().replace(/[^a-z0-9]/g, ''));
 
 /** Strip empty paragraphs and leading <br>s that the authoring tool leaves around. */
 function tidyHtml(html) {
@@ -161,16 +177,21 @@ const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 /**
  * Convert one module's course.json to Markdown.
  * @param {object} course parsed course.json
- * @param {object} opts { level: heading level of the module title (1 standalone, 2 inside a course doc) }
- * @returns {{ markdown: string, warnings: string[], stats: object }}
+ * @param {object} opts
+ *   level: heading level of the module title (1 standalone, 2 inside a course doc)
+ *   module: module number, for question ids ("m01-q06")
+ *   overrides: { overall: Set<id>, perOption: Set<id> } — reviewed explanation choices (see pickExplanation)
+ * @returns {{ markdown: string, questions: object[], warnings: string[], stats: object, droppedText: string }}
+ *   questions: [{ id, number, lesson, question, options: [{ key, text, correct, explanation }], explanation }]
+ *   — the data behind the answer key (same text), exported as the question bank by scripts/build.js.
  */
-function convertModule(course, { level = 1 } = {}) {
-  const ctx = { base: level + 3 };
+function convertModule(course, { level = 1, module = 0, overrides = {} } = {}) {
+  const ctx = { base: level + 3, lesson: '' };
   const td = makeTurndown(ctx);
   const html = (h) => tidyMd(td.turndown(tidyHtml(h) || ''));
   const H = (n) => '#'.repeat(Math.min(6, n));
   const out = [];
-  const answers = [];
+  const questions = [];
   const warnings = [];
   const stats = {};
   const dropped = [];
@@ -224,16 +245,58 @@ function convertModule(course, { level = 1 } = {}) {
     Columns: (b) => (b.cols || []).flat().map(renderBlock).filter(Boolean).join('\n\n'),
 
     Question: (b) => {
-      const n = answers.length + 1;
-      const opts = b.answers || [];
-      const correct = opts.map((a, i) => (a.correct ? LETTERS[i] : null)).filter(Boolean);
-      answers.push({ n, b, correct });
-      const lines = [`**Question ${n}**`, unglue(html(b.question))];
-      lines.push(`*Choose ${correct.length || 1}.*`);
-      lines.push(opts.map((a, i) => `- ${LETTERS[i]}. ${clean(/</.test(a.answer) ? html(a.answer) : a.answer)}`).join('\n'));
-      return lines.join('\n\n');
+      const n = questions.length + 1;
+      const id = `m${String(module).padStart(2, '0')}-q${String(n).padStart(2, '0')}`;
+      const text = (s) => clean(/</.test(s || '') ? html(s) : s);
+      const options = (b.answers || []).map((a, i) => ({
+        key: LETTERS[i],
+        text: text(a.answer),
+        correct: !!a.correct,
+        explanation: unglue(text(a.feedback)) || null,
+      }));
+      const overall = unglue(meaningfulFeedback(text(b.rightFeedback)));
+      const picked = pickExplanation({ id, n, options, overall, right: text(b.rightFeedback), wrong: text(b.wrongFeedback) });
+      const explanation = picked === 'overall' ? overall || null : null;
+      if (explanation) options.forEach((o) => { o.explanation = null; });
+      const q = { id, number: n, lesson: ctx.lesson, question: unglue(html(b.question)), options, explanation };
+      questions.push(q);
+      if (!q.question) warnings.push(`Question ${n} has no question text`);
+      if (options.length < 2 || options.some((o) => !o.text)) warnings.push(`Question ${n} has fewer than 2 options or an empty option`);
+      const correct = options.filter((o) => o.correct);
+      return [
+        `**Question ${n}**`,
+        q.question,
+        `*Choose ${correct.length || 1}.*`,
+        options.map((o) => `- ${o.key}. ${o.text}`).join('\n'),
+      ].join('\n\n');
     },
   };
+
+  /**
+   * A question has per-option explanations (option feedback) and/or one overall explanation (rightFeedback).
+   * Multi-select questions only have the overall one. When both exist the per-option ones usually win, but
+   * the authoring tool sometimes leaves another question's option feedback behind (or truncates it) and puts
+   * the real explanation in the overall text. Returns 'options' or 'overall'.
+   */
+  function pickExplanation({ id, n, options, overall, right, wrong }) {
+    const explained = options.filter((o) => o.explanation);
+    const listed = (key) => overrides[key] && overrides[key].has(id);
+    if (listed('overall') && !overall) warnings.push(`Question ${n} (${id}) is listed as "overall" in explanationOverrides but has no overall explanation`);
+    if (listed('perOption') && !explained.length) warnings.push(`Question ${n} (${id}) is listed as "perOption" in explanationOverrides but has no per-option explanations`);
+    if (!explained.length) return 'overall';
+    if (!overall) return 'options';
+    if (listed('overall')) return 'overall';
+    if (listed('perOption')) return 'options';
+    // A: some options are left without an explanation — the per-option set is leftover / incomplete.
+    if (explained.length < options.length) return 'overall';
+    // B: identical "right" and "wrong" feedback — written as the explanation of the whole question.
+    if (sameText(right, wrong)) return 'overall';
+    // The overall text only repeats an option's explanation: nothing lost.
+    if (explained.some((o) => containsText(o.explanation, overall))) return 'options';
+    warnings.push(`Question ${n} (${id}) has an overall explanation that is not used — compare it with the option `
+      + `explanations and add ${id} to "explanationOverrides" in the course file ("overall" or "perOption"): "${overall.slice(0, 100)}"`);
+    return 'options';
+  }
 
   function renderBlock(block) {
     if (!block || typeof block !== 'object') return '';
@@ -271,6 +334,7 @@ function convertModule(course, { level = 1 } = {}) {
         continue;
       }
       out.push(`${H(level + 2)} ${clean(lesson.title)}`);
+      ctx.lesson = clean(lesson.title);
       for (const topic of lesson.topics || []) {
         const sameAsLesson = clean(topic.title).toLowerCase() === clean(lesson.title).toLowerCase();
         if (!sameAsLesson && clean(topic.title)) out.push(`${H(level + 3)} ${clean(topic.title)}`);
@@ -283,30 +347,24 @@ function convertModule(course, { level = 1 } = {}) {
     }
   }
 
-  if (answers.length) {
+  if (questions.length) {
     out.push(`${H(level + 1)} Answer key`);
-    for (const { n, b, correct } of answers) {
+    for (const { number: n, options, explanation } of questions) {
+      const correct = options.filter((o) => o.correct).map((o) => o.key);
       if (!correct.length) warnings.push(`Question ${n} has no correct answer marked`);
       const lines = [`**Question ${n} — ${correct.join(', ') || '?'}**`];
-      const notes = (b.answers || []).map((a, i) => {
-        const fb = unglue(clean(/</.test(a.feedback || '') ? html(a.feedback) : a.feedback));
-        if (!fb) return null;
-        return a.correct ? `- **${LETTERS[i]} (correct):** ${fb}` : `- ${LETTERS[i]}: ${fb}`;
-      }).filter(Boolean);
       // correct answers first
-      notes.sort((x, y) => (y.includes('(correct)') ? 1 : 0) - (x.includes('(correct)') ? 1 : 0));
+      const notes = [...options.filter((o) => o.correct), ...options.filter((o) => !o.correct)]
+        .filter((o) => o.explanation)
+        .map((o) => (o.correct ? `- **${o.key} (correct):** ${o.explanation}` : `- ${o.key}: ${o.explanation}`));
       if (notes.length) lines.push(notes.join('\n'));
-      else {
-        // Multi-select questions carry one explanation for the whole question.
-        const fb = meaningfulFeedback(/</.test(b.rightFeedback || '') ? html(b.rightFeedback) : b.rightFeedback);
-        if (fb) lines.push(`- ${unglue(fb)}`);
-        else warnings.push(`Question ${n} has no explanation in the answer key`);
-      }
+      else if (explanation) lines.push(`- ${explanation}`);
+      else warnings.push(`Question ${n} has no explanation in the answer key`);
       out.push(lines.join('\n\n'));
     }
   }
 
-  return { markdown: tidyMd(out.join('\n\n')) + '\n', warnings, stats, droppedText: dropped.join('\n') };
+  return { markdown: tidyMd(out.join('\n\n')) + '\n', questions, warnings, stats, droppedText: dropped.join('\n') };
 }
 
 module.exports = { convertModule, NAV_PATTERNS, JUNK_ALT };

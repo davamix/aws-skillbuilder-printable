@@ -20,7 +20,7 @@ run the command and act on its exit code. Open [reference.md](reference.md) only
 npm run -s module -- <N | N,M | A-B | all>     # timeout: 3 min + 1 min per module
 ```
 
-Extracts the modules, rebuilds the single Markdown + PDF with every extracted module, and checks coverage
+Extracts the modules, rebuilds the single Markdown + PDF + JSON question bank with every extracted module, and checks coverage
 (vs. the player's reader mode), Markdown leftovers, answer-key completeness and PDF layout. Several modules
 in one call is faster (one browser session). Rebuild only, no site access: `npm run -s build`.
 
@@ -34,6 +34,7 @@ in one call is faster (one browser session). Rebuild only, no site access: `npm 
 
 ## Report to the user
 
-Modules added (the `✓` lines), PDF pages and module start pages, anything fixed or skipped, and the outputs:
-`output/<Course name>/Markdown/<Course name>.md`, `output/<Course name>/PDF/<Course name>.pdf`.
+Modules added (the `✓` lines), PDF pages and module start pages, question count, anything fixed or skipped, and the outputs:
+`output/<Course name>/Markdown/<Course name>.md`, `output/<Course name>/PDF/<Course name>.pdf`,
+`output/<Course name>/Questions/<Course name>.json`.
 If code changed: commit with a clear message and push (`git status` must show no ignored paths staged).

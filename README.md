@@ -1,7 +1,9 @@
 # aws-skillbuilder-printable
 
 Turn an [AWS Skill Builder](https://skillbuilder.aws) course you are enrolled in
-into a **printable, text-only** version: one Markdown file and one PDF per course.
+into a **printable, text-only** version: one Markdown file and one PDF per course,
+plus a JSON **question bank** (every question, its options, the correct answers
+and the explanations) to feed an exam simulator.
 Videos, transcripts, images and colours are dropped; text, lists, tables,
 flip-card definitions, knowledge-check questions and links are kept.
 
@@ -41,7 +43,63 @@ Output (one file per format, modules in course order):
 ```
 output/<Course name>/Markdown/<Course name>.md
 output/<Course name>/PDF/<Course name>.pdf
+output/<Course name>/Questions/<Course name>.json
 ```
+
+### Question bank format
+
+`Questions/<Course name>.json` holds every question of the course (in-lesson
+knowledge checks and end-of-module assessments) with the same text as the
+answer key, ready to import into a database. All text is plain UTF-8 (no
+Markdown, no HTML). Shape (placeholder text):
+
+```json
+{
+  "version": 1,
+  "course": "<Course name>",
+  "generated": "2026-12-04",
+  "notice": "Course content © Amazon Web Services, Inc. or its affiliates — for personal study only.",
+  "questions": [
+    {
+      "id": "m01-q06",
+      "module": 1,
+      "moduleTitle": "Module 1: <Module title>",
+      "number": 6,
+      "lesson": "Assessment",
+      "question": "<Question text>",
+      "options": [
+        { "key": "A", "text": "<Option A>", "correct": true,  "explanation": "<Why A is right>" },
+        { "key": "B", "text": "<Option B>", "correct": false, "explanation": "<Why B is wrong>" }
+      ],
+      "explanation": null
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `version` | Format version; bumped if fields change incompatibly. |
+| `id` | `m<module>-q<number>`, unique within the course and stable across rebuilds of the same content. |
+| `module`, `moduleTitle` | Module number and title. |
+| `number` | The question's number within the module ("Question 6" in the Markdown/PDF). |
+| `lesson` | Lesson the question appears in: `"Assessment"` for the end-of-module assessment, otherwise the lesson title (knowledge check). |
+| `options[].key` | Letter as printed (A, B, …). No explanation refers to a letter, so options can be shuffled. |
+| `options[].correct` | `true` for each correct option; more than one means "choose N" (multi-select). |
+| `options[].explanation` | Why this option is right or wrong, or `null`. |
+| `explanation` | One explanation for the whole question, or `null`. Set instead of the per-option explanations (which are then all `null`) for multi-select questions and for questions whose per-option explanations in the source are unusable (see below). |
+
+Every question has at least two options, at least one correct option and an
+explanation (per option or per question); `npm run build` reports any that does not.
+
+The course source has both per-option explanations and an overall one per
+question, and sometimes the per-option set is a leftover from another question
+or truncated. The overall explanation is used when some options have none, or
+when it was written for right and wrong answers alike. Any other question with an
+unused overall explanation is reported by `npm run build`; after comparing the
+two, list its id in the course file (`courses/<slug>.json`) under
+`explanationOverrides.overall` (use the overall explanation) or
+`explanationOverrides.perOption` (keep the per-option ones).
 
 Courses are configured in [`courses/`](courses/) (name + outline URL). With a
 single course file the `--course <slug>` option can be omitted.
@@ -59,8 +117,9 @@ single course file the `--course <slug>` option can be omitted.
   carousels, tabs, accordions, columns, tables and questions become Markdown.
   Videos, transcripts and images are dropped; an image's descriptive alt text
   is kept as one italic `[Image: …]` line. Each module ends with an **answer key**
-  (correct option + explanations). Unknown block types are rendered with a
-  generic fallback and reported.
+  (correct option + explanations); the same question data is written as the
+  JSON question bank. Unknown block types are rendered with a generic fallback
+  and reported.
 - **Checks** ([`src/check.js`](src/check.js), [`src/pdfcheck.js`](src/pdfcheck.js)) —
   the extractor also saves the player's *reader mode* text (videos/transcripts
   removed); `npm run build` verifies every line of it appears in the Markdown,

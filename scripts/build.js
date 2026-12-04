@@ -1,6 +1,7 @@
 // Builds the printable course from the extracted modules (offline, no browser session needed):
 //   output/<Course name>/Markdown/<Course name>.md
 //   output/<Course name>/PDF/<Course name>.pdf
+//   output/<Course name>/Questions/<Course name>.json   (question bank, format in README.md)
 // and checks the result: coverage against reader-mode text, Markdown lint,
 // answer key completeness, PDF layout. Prints one line per healthy module and
 // details only for problems ("!" lines). Full report: build/<course>/report.txt.
@@ -30,11 +31,18 @@ const MAX_LINES_PER_MODULE = 12; // console cap; report.txt has everything
   const out = (line, { console: show = true } = {}) => { report.push(line); if (show) console.log(line); };
   let issues = 0;
   const modules = [];
+  const questions = [];
+  // Reviewed explanation choices, by question id (courses/<slug>.json → explanationOverrides; see src/convert.js).
+  const overrides = {
+    overall: new Set(course.explanationOverrides?.overall || []),
+    perOption: new Set(course.explanationOverrides?.perOption || []),
+  };
 
   for (const f of files) {
     const nn = f.slice(0, 2);
     const json = JSON.parse(fs.readFileSync(path.join(modDir, f), 'utf8'));
-    const { markdown, warnings, stats, droppedText } = convertModule(json, { level: 2 });
+    const { markdown, questions: moduleQuestions, warnings, stats, droppedText } = convertModule(json, { level: 2, module: Number(nn), overrides });
+    for (const { id, ...q } of moduleQuestions) questions.push({ id, module: Number(nn), moduleTitle: json.title.trim(), ...q });
     fs.writeFileSync(path.join(modDir, `${nn}.md`), markdown);
 
     const problems = [];
@@ -57,6 +65,13 @@ const MAX_LINES_PER_MODULE = 12; // console cap; report.txt has everything
     modules.push({ json, markdown });
   }
 
+  const ids = new Set(questions.map((q) => q.id));
+  for (const [key, set] of Object.entries(overrides)) {
+    for (const id of set) {
+      if (!ids.has(id)) { out(`! explanationOverrides.${key} in courses/${course.slug}.json: no question "${id}"`); issues++; }
+    }
+  }
+
   const name = safeName(course.name);
   const date = new Date().toISOString().slice(0, 10);
   const toc = modules.map(({ json }) => {
@@ -75,6 +90,18 @@ const MAX_LINES_PER_MODULE = 12; // console cap; report.txt has everything
   const mdPath = path.join(ensureDir(path.join(OUTPUT_DIR, name, 'Markdown')), `${name}.md`);
   fs.writeFileSync(mdPath, doc);
   out(`Markdown: ${path.relative(process.cwd(), mdPath)}`);
+
+  // Question bank for an exam simulator: same text as the answer key, one record per question.
+  const bank = {
+    version: 1,
+    course: course.name,
+    generated: date,
+    notice: 'Course content © Amazon Web Services, Inc. or its affiliates — for personal study only.',
+    questions,
+  };
+  const qPath = path.join(ensureDir(path.join(OUTPUT_DIR, name, 'Questions')), `${name}.json`);
+  fs.writeFileSync(qPath, `${JSON.stringify(bank, null, 2)}\n`);
+  out(`Questions: ${path.relative(process.cwd(), qPath)} — ${questions.length} questions`);
 
   if (!args['no-pdf']) {
     const pdfPath = path.join(ensureDir(path.join(OUTPUT_DIR, name, 'PDF')), `${name}.pdf`);

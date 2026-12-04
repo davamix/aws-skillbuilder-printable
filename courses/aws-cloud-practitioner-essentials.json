@@ -1,4 +1,8 @@
 {
   "name": "AWS Cloud Practitioner Essentials",
-  "url": "https://skillbuilder.aws/learn/94T2BEN85A/aws-cloud-practitioner-essentials/8D79F3AVR7"
+  "url": "https://skillbuilder.aws/learn/94T2BEN85A/aws-cloud-practitioner-essentials/8D79F3AVR7",
+  "explanationOverrides": {
+    "overall": [],
+    "perOption": ["m01-q04", "m08-q17", "m09-q01", "m11-q14"]
+  }
 }

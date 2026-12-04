@@ -37,7 +37,7 @@
 | `FlippyCards` | `cards[{title (front: img/name), text (back: bold name + description)}]` | back side; front alt as title if the back has no bold title |
 | `Carousel` | `slides[{title, text, image}]` | **title** + text (+ image alt), or a numbered list when all titles are empty |
 | `Columns` | `cols[[blocks]]` | each column's blocks in order |
-| `Question` | `question` (HTML), `answers[{answer, correct, feedback}]`, `rightFeedback`, `wrongFeedback`, `block_title` | "**Question n**", text, *Choose k.*, `- A. …`; answer key at module end |
+| `Question` | `question` (HTML), `answers[{answer, correct, feedback}]`, `rightFeedback`, `wrongFeedback`, `block_title`, `assessmentId` (per quiz, not per question) | "**Question n**", text, *Choose k.*, `- A. …`; answer key at module end; same data → JSON question bank (`convertModule().questions`, written by `scripts/build.js`, format in README.md) |
 
 Known quirks (already handled):
 - `<b><strong>` / `<i><em>` double wrapping → nested rules avoid `****x****`.
@@ -45,9 +45,17 @@ Known quirks (already handled):
   punctuation only (`<b>.</b>`) → `tidyHtml` merges adjacent em/strong runs and unwraps punctuation-only ones
   (Modules 9, 13). Lint renders the Markdown and flags leftover literal `**` / `*.` ("unrendered emphasis").
 - Tables start with `<colgroup>` and carry inline colours → stripped; custom table rule.
-- Single-answer questions: per-option `feedback`; `rightFeedback` is an authoring placeholder
-  ("That's correct! Paragraph text = 17pt…") → ignored. Multi-select: per-option feedback empty, explanation in `rightFeedback`.
-- Paragraphs glued together in source ("launch.Which") → `unglue()` for questions/feedback.
+- Single-answer questions: per-option `feedback`; `rightFeedback` is usually an authoring placeholder
+  ("That's correct! Paragraph text = 17pt…", "[make sure this is 17pt]") → ignored (`meaningfulFeedback`).
+  Multi-select: per-option feedback empty, explanation in `rightFeedback`.
+- Explanation source (`pickExplanation` in `src/convert.js`): some questions carry another question's option
+  feedback, or truncated feedback ("AW", "AWS Priva"), with the real explanation in `rightFeedback`. The overall
+  text wins when some options have no feedback (rule A) or `rightFeedback` = `wrongFeedback` (rule B); the
+  per-option set is then dropped. Reviewed exceptions: `explanationOverrides` in `courses/<slug>.json`
+  (question ids, `overall` / `perOption`). "That is correct!" openers are stripped from overall explanations.
+- Paragraphs and list items glued together in source ("launch.Which", "criteria:Create", "(FTPS)Which",
+  "accountAn organizational") → `unglue()` for questions/feedback. Glued list items with no marker at all
+  ("capacityHigh durability", as shown by the player too) are left as they are.
 - Carousel slide titles can be empty (the benefit names only exist in the video) → numbered list.
 - Player navigation text ("Choose the **Return to outline** link…") and the "Congratulations on completing this
   module!" line → paragraphs dropped via `NAV_PATTERNS` in `src/convert.js`; the coverage check ignores the same
@@ -76,6 +84,11 @@ Known quirks (already handled):
    No images, no colours.
 3. If the missing line is player chrome rather than content (a button label, widget caption), add a regex to
    `IGNORE` in `src/check.js` instead.
+   "Question n (mNN-qNN) has an overall explanation that is not used": compare the overall text quoted in the
+   warning with that id's option explanations in `output/<Course name>/Questions/<Course name>.json` (full raw
+   blocks: `npm run -s probe -- <N> --type Question --all`). Per-option text about another topic, or truncated →
+   add the id to `explanationOverrides.overall` in `courses/<slug>.json`; per-option text fine and the overall
+   one redundant or junk → `explanationOverrides.perOption`. Show the user the decision.
 4. `npm run -s build` again until coverage is `Y/Y` and there are no warnings; commit the code change.
 
 If the site itself changed (selectors fail, no course.json): `npm run inspect -- [url] [steps.js]` opens a page with the
@@ -86,7 +99,8 @@ saved session; a steps file exports `async ({ page, context, dump }) => {}` and 
 
 - Coverage (`src/check.js → coverage`): every reader-mode line (minus `IGNORE`, `NAV_PATTERNS`, `JUNK_ALT`) is in the Markdown.
 - Lint (`src/check.js → lint`): leftover HTML tags (except `<br>` in table cells), `****`, HTML entities, empty headings.
-- Converter warnings (`src/convert.js`): unknown block types, questions without a correct answer or explanation.
+- Converter warnings (`src/convert.js`): unknown block types, questions without text, options, a correct answer
+  or an explanation, unreviewed unused overall explanations, `explanationOverrides` ids that do not exist.
 - PDF (`src/pdfcheck.js`, via `unpdf`): page count, module/section start pages from the bookmarks
   (`--verbose` prints sections), question labels stranded at a page bottom.
 
@@ -96,6 +110,7 @@ Visual check is not needed routinely. If a layout problem is suspected: the Read
 
 ## Adding another course
 
-Create `courses/<slug>.json` with `{ "name": "<Course name>", "url": "<outline URL>" }` and pass `--course <slug>` to
+Create `courses/<slug>.json` with `{ "name": "<Course name>", "url": "<outline URL>" }` (plus, once reviewed,
+`"explanationOverrides": { "overall": [ids], "perOption": [ids] }`) and pass `--course <slug>` to
 `outline`, `extract` and `build` (`login`/`verify` take the slug as first argument). Expect the same player; if the
 outline or player differs, investigate with `npm run inspect`.
