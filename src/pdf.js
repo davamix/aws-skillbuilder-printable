@@ -1,4 +1,5 @@
 // Markdown -> print-friendly HTML -> PDF (headless Chromium).
+const fs = require('fs');
 const MarkdownIt = require('markdown-it');
 const { chromium } = require('playwright');
 
@@ -60,6 +61,8 @@ nav.toc a::after { content: none; }
 nav.toc a { text-decoration: none; }
 `;
 
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
 function renderHtml(markdown, title) {
   const md = new MarkdownIt({ html: true, linkify: false, typographer: false });
   md.use(headingIds);
@@ -67,32 +70,38 @@ function renderHtml(markdown, title) {
   // Every module starts on a new page; the TOC section ("Contents") does not.
   body = body.replace(/<h2 id="(?!contents")/g, '<h2 class="module" id="');
   // Keep each question (label, text, options) and each answer-key entry on one page.
-  body = body.replace(/<p><strong>Question \d+<\/strong><\/p>[\s\S]*?<\/ul>|<p><strong>Question \d+ — [^<]*<\/strong><\/p>\s*<ul>[\s\S]*?<\/ul>/g, (m) => `<div class="keep">${m}</div>`);
+  // (The question text can hold a list of its own, so match up to the options after "Choose N.")
+  body = body.replace(/<p><strong>Question \d+<\/strong><\/p>[\s\S]*?<em>Choose \d+\.<\/em><\/p>\s*<ul>[\s\S]*?<\/ul>|<p><strong>Question \d+ — [^<]*<\/strong><\/p>\s*<ul>[\s\S]*?<\/ul>/g, (m) => `<div class="keep">${m}</div>`);
   // Wrap the TOC list for styling.
   body = body.replace(/(<h2[^>]*id="contents"[^>]*>.*?<\/h2>\s*)(<ul>[\s\S]*?<\/ul>)(\s*<h2)/, '$1<nav class="toc">$2</nav>$3');
-  const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>${esc(title)}</title><style>${CSS}</style></head><body>${body}</body></html>`;
 }
 
-async function writePdf(markdown, title, pdfPath) {
+/** Opens a headless page and passes fn a print(html, title) that returns the PDF as a buffer (A4, title + page footer). */
+async function withPrinter(fn) {
   const browser = await chromium.launch(); // bundled headless Chromium
   try {
     const page = await browser.newPage();
-    await page.setContent(renderHtml(markdown, title), { waitUntil: 'load' });
-    await page.pdf({
-      path: pdfPath,
-      format: 'A4',
-      printBackground: false,
-      outline: true, // PDF bookmarks from headings
-      tagged: true,
-      displayHeaderFooter: true,
-      headerTemplate: '<div></div>',
-      footerTemplate: `<div style="font-family: Arial, sans-serif; font-size: 8px; width: 100%; padding: 0 17mm; display: flex; justify-content: space-between;"><span>${title.replace(/</g, '&lt;')}</span><span><span class="pageNumber"></span> / <span class="totalPages"></span></span></div>`,
-      margin: { top: '18mm', bottom: '20mm', left: '17mm', right: '17mm' },
+    return await fn(async (html, title) => {
+      await page.setContent(html, { waitUntil: 'load' });
+      return page.pdf({
+        format: 'A4',
+        printBackground: false,
+        outline: true, // PDF bookmarks from headings
+        tagged: true,
+        displayHeaderFooter: true,
+        headerTemplate: '<div></div>',
+        footerTemplate: `<div style="font-family: Arial, sans-serif; font-size: 8px; width: 100%; padding: 0 17mm; display: flex; justify-content: space-between;"><span>${esc(title)}</span><span><span class="pageNumber"></span> / <span class="totalPages"></span></span></div>`,
+        margin: { top: '18mm', bottom: '20mm', left: '17mm', right: '17mm' },
+      });
     });
   } finally {
     await browser.close();
   }
 }
 
-module.exports = { slugify, renderHtml, writePdf };
+async function writePdf(markdown, title, pdfPath) {
+  fs.writeFileSync(pdfPath, await withPrinter((print) => print(renderHtml(markdown, title), title)));
+}
+
+module.exports = { slugify, esc, renderHtml, withPrinter, writePdf };

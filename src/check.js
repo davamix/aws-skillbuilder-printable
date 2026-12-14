@@ -49,4 +49,4 @@ function lint(markdown) {
   return issues;
 }
 
-module.exports = { coverage, lint };
+module.exports = { coverage, lint, key };

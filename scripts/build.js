@@ -1,9 +1,11 @@
 // Builds the printable course from the extracted modules (offline, no browser session needed):
 //   output/<Course name>/Markdown/<Course name>.md
 //   output/<Course name>/PDF/<Course name>.pdf
+//   output/<Course name>/PDF/<Course name> - Practice questions.pdf   (questions, then the answers)
 //   output/<Course name>/Questions/<Course name>.json   (question bank, format in README.md)
+//   build/<course>/modules/NN.answers.txt   (marked answers, to review a new module)
 // and checks the result: coverage against reader-mode text, Markdown lint,
-// answer key completeness, PDF layout. Prints one line per healthy module and
+// answer key completeness, unreviewed answer marks, PDF layout and content. Prints one line per healthy module and
 // details only for problems ("!" lines). Full report: build/<course>/report.txt.
 //
 // Usage: npm run build [-- --course <slug>] [--no-pdf] [--verbose]
@@ -14,6 +16,7 @@ const { loadCourse, courseBuildDir, ensureDir, safeName, OUTPUT_DIR } = require(
 const { convertModule } = require('../src/convert');
 const { coverage, lint } = require('../src/check');
 const { slugify, writePdf } = require('../src/pdf');
+const { writePracticePdf, answerReview } = require('../src/practice');
 const { checkPdf } = require('../src/pdfcheck');
 const { parseArgs } = require('../src/args');
 
@@ -32,10 +35,12 @@ const MAX_LINES_PER_MODULE = 12; // console cap; report.txt has everything
   let issues = 0;
   const modules = [];
   const questions = [];
-  // Reviewed explanation choices, by question id (courses/<slug>.json → explanationOverrides; see src/convert.js).
+  // Reviewed choices, by question id (courses/<slug>.json → explanationOverrides, answerOverrides; see src/convert.js).
   const overrides = {
     overall: new Set(course.explanationOverrides?.overall || []),
     perOption: new Set(course.explanationOverrides?.perOption || []),
+    confirmed: new Set(course.answerOverrides?.confirmed || []),
+    corrected: course.answerOverrides?.corrected || {},
   };
 
   for (const f of files) {
@@ -44,6 +49,7 @@ const MAX_LINES_PER_MODULE = 12; // console cap; report.txt has everything
     const { markdown, questions: moduleQuestions, warnings, stats, droppedText } = convertModule(json, { level: 2, module: Number(nn), overrides });
     for (const { id, ...q } of moduleQuestions) questions.push({ id, module: Number(nn), moduleTitle: json.title.trim(), ...q });
     fs.writeFileSync(path.join(modDir, `${nn}.md`), markdown);
+    fs.writeFileSync(path.join(modDir, `${nn}.answers.txt`), answerReview(moduleQuestions));
 
     const problems = [];
     const counts = {};
@@ -66,9 +72,10 @@ const MAX_LINES_PER_MODULE = 12; // console cap; report.txt has everything
   }
 
   const ids = new Set(questions.map((q) => q.id));
-  for (const [key, set] of Object.entries(overrides)) {
-    for (const id of set) {
-      if (!ids.has(id)) { out(`! explanationOverrides.${key} in courses/${course.slug}.json: no question "${id}"`); issues++; }
+  for (const [key, listed] of Object.entries(overrides)) {
+    const group = key === 'confirmed' || key === 'corrected' ? 'answerOverrides' : 'explanationOverrides';
+    for (const id of listed instanceof Set ? listed : Object.keys(listed)) {
+      if (!ids.has(id)) { out(`! ${group}.${key} in courses/${course.slug}.json: no question "${id}"`); issues++; }
     }
   }
 
@@ -113,6 +120,13 @@ const MAX_LINES_PER_MODULE = 12; // console cap; report.txt has everything
       out(`    ${m.title}: ${m.sections.map((s) => `${s.title} p${s.page}`).join(' · ')}`, { console: !!args.verbose });
     }
     for (const s of pdf.stranded) { out(`    ! "${s.label}" stranded at the bottom of page ${s.page}`); issues++; }
+
+    if (questions.length) {
+      const practicePath = path.join(path.dirname(pdfPath), `${name} - Practice questions.pdf`);
+      const practice = await writePracticePdf(bank, practicePath);
+      out(`Practice: ${path.relative(process.cwd(), practicePath)} — ${practice.pages} pages (answers from p${practice.answersFrom})`);
+      for (const m of practice.missing) { out(`    ! practice PDF: ${m} missing or out of order`); issues++; }
+    }
   }
 
   out(issues ? `RESULT: ${issues} issue(s) — see "!" lines` : 'RESULT: OK');

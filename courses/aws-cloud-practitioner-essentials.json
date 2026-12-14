@@ -4,5 +4,9 @@
   "explanationOverrides": {
     "overall": [],
     "perOption": ["m01-q04", "m08-q17", "m09-q01", "m11-q14"]
+  },
+  "answerOverrides": {
+    "confirmed": ["m03-q02", "m04-q01", "m04-q04", "m05-q01", "m09-q08", "m11-q04", "m11-q05", "m11-q06", "m11-q11"],
+    "corrected": { "m03-q04": { "from": "AC", "to": "A" } }
   }
 }

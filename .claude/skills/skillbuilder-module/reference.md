@@ -54,8 +54,12 @@ Known quirks (already handled):
   per-option set is then dropped. Reviewed exceptions: `explanationOverrides` in `courses/<slug>.json`
   (question ids, `overall` / `perOption`). "That is correct!" openers are stripped from overall explanations.
 - Paragraphs and list items glued together in source ("launch.Which", "criteria:Create", "(FTPS)Which",
-  "accountAn organizational") → `unglue()` for questions/feedback. Glued list items with no marker at all
-  ("capacityHigh durability", as shown by the player too) are left as they are.
+  "accountAn organizational", "AWS.Which") → `unglue()` for questions/feedback. Glued list items with no marker at all
+  ("capacityHigh durability", as shown by the player too) → `unglueList()`, only after "the following
+  criteria:/requirements:". The JSON keeps one line ("capacity. High durability."); `questionMarkdown()` makes the
+  bullets for the Markdown and both PDFs. Not split: an item ending in a CamelCase name ("DynamoDBReact quickly").
+- Multi-select questions without "(Select N.)" in the text → added by `reviewAnswers()`.
+- "The correct two response options are: …" at the start of an overall explanation → `dropAnswerList()`.
 - Carousel slide titles can be empty (the benefit names only exist in the video) → numbered list.
 - Player navigation text ("Choose the **Return to outline** link…") and the "Congratulations on completing this
   module!" line → paragraphs dropped via `NAV_PATTERNS` in `src/convert.js`; the coverage check ignores the same
@@ -70,6 +74,9 @@ Known quirks (already handled):
 - Combined document levels: course `#`, module `##`, section `###`, lesson `####`, topic/content headings below.
 - PDF: every module (`h2.module`) and every section (`h3`, incl. "Answer key") starts on a new page; the first section
   follows the module title on the same page (`src/pdf.js` CSS). Questions and answer-key entries never split across pages.
+- Practice PDF (`src/practice.js`): contents table with page numbers, all questions by module, then all answers by module
+  (a new page each, so checking one module does not reveal the next). Numbers are `module.question`, same as the course PDF.
+  Answers show the letters, the correct text and why it is right; not why the others are wrong.
 
 ## Fixing gaps
 
@@ -89,7 +96,15 @@ Known quirks (already handled):
    blocks: `npm run -s probe -- <N> --type Question --all`). Per-option text about another topic, or truncated →
    add the id to `explanationOverrides.overall` in `courses/<slug>.json`; per-option text fine and the overall
    one redundant or junk → `explanationOverrides.perOption`. Show the user the decision.
-4. `npm run -s build` again until coverage is `Y/Y` and there are no warnings; commit the code change.
+4. **Wrong answer marks** — "Question n (mNN-qNN) marks A, C as correct but its text does not say "Select N"" (or asks for
+   another number), or a contradiction found in `modules/NN.answers.txt`. Compare each marked option with its explanation
+   (`npm run -s probe -- <N> --type Question --all` has those of the unmarked options too), then in `courses/<slug>.json`:
+   marks right → add the id to `answerOverrides.confirmed`; a mark wrong → `answerOverrides.corrected`:
+   `{ "mNN-qNN": { "from": "AC", "to": "A" } }` (`from` = the letters the course marks, in order). Ids and letters only:
+   that file is public, so no course text. Correct only what the course itself contradicts; if it is a matter of opinion
+   or of outdated facts, leave the mark and tell the user. Always show the user each correction and the reason.
+   "answerOverrides.corrected does not fit" = the course changed: review the question again.
+5. `npm run -s build` again until coverage is `Y/Y` and there are no warnings; commit the code change.
 
 If the site itself changed (selectors fail, no course.json): `npm run inspect -- [url] [steps.js]` opens a page with the
 saved session; a steps file exports `async ({ page, context, dump }) => {}` and `dump(name)` writes
@@ -100,9 +115,11 @@ saved session; a steps file exports `async ({ page, context, dump }) => {}` and 
 - Coverage (`src/check.js → coverage`): every reader-mode line (minus `IGNORE`, `NAV_PATTERNS`, `JUNK_ALT`) is in the Markdown.
 - Lint (`src/check.js → lint`): leftover HTML tags (except `<br>` in table cells), `****`, HTML entities, empty headings.
 - Converter warnings (`src/convert.js`): unknown block types, questions without text, options, a correct answer
-  or an explanation, unreviewed unused overall explanations, `explanationOverrides` ids that do not exist.
+  or an explanation, unreviewed unused overall explanations, unreviewed answer marks that do not match "Select N",
+  `explanationOverrides` / `answerOverrides` ids that do not exist or no longer fit.
 - PDF (`src/pdfcheck.js`, via `unpdf`): page count, module/section start pages from the bookmarks
   (`--verbose` prints sections), question labels stranded at a page bottom.
+- Practice PDF (`checkPractice`): every question, option and correct answer of the JSON is in it, in order.
 
 Visual check is not needed routinely. If a layout problem is suspected: the Read tool cannot render PDFs here
 (no poppler) — create a venv in the scratchpad, `pip install pymupdf`, render with
@@ -111,6 +128,7 @@ Visual check is not needed routinely. If a layout problem is suspected: the Read
 ## Adding another course
 
 Create `courses/<slug>.json` with `{ "name": "<Course name>", "url": "<outline URL>" }` (plus, once reviewed,
-`"explanationOverrides": { "overall": [ids], "perOption": [ids] }`) and pass `--course <slug>` to
+`"explanationOverrides": { "overall": [ids], "perOption": [ids] }` and `"answerOverrides": { "confirmed": [ids],
+"corrected": { id: { "from": "AC", "to": "A" } } }`) and pass `--course <slug>` to
 `outline`, `extract` and `build` (`login`/`verify` take the slug as first argument). Expect the same player; if the
 outline or player differs, investigate with `npm run inspect`.

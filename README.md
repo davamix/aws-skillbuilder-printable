@@ -2,8 +2,9 @@
 
 Turn an [AWS Skill Builder](https://skillbuilder.aws) course you are enrolled in
 into a **printable, text-only** version: one Markdown file and one PDF per course,
-plus a JSON **question bank** (every question, its options, the correct answers
-and the explanations) to feed an exam simulator.
+plus a **practice PDF** (every question, with the answers at the end) and a JSON
+**question bank** (every question, its options, the correct answers and the
+explanations) to feed an exam simulator.
 Videos, transcripts, images and colours are dropped; text, lists, tables,
 flip-card definitions, knowledge-check questions and links are kept.
 
@@ -43,6 +44,7 @@ Output (one file per format, modules in course order):
 ```
 output/<Course name>/Markdown/<Course name>.md
 output/<Course name>/PDF/<Course name>.pdf
+output/<Course name>/PDF/<Course name> - Practice questions.pdf
 output/<Course name>/Questions/<Course name>.json
 ```
 
@@ -71,7 +73,8 @@ Markdown, no HTML). Shape (placeholder text):
         { "key": "A", "text": "<Option A>", "correct": true,  "explanation": "<Why A is right>" },
         { "key": "B", "text": "<Option B>", "correct": false, "explanation": "<Why B is wrong>" }
       ],
-      "explanation": null
+      "explanation": null,
+      "correctedFrom": null
     }
   ]
 }
@@ -88,6 +91,7 @@ Markdown, no HTML). Shape (placeholder text):
 | `options[].correct` | `true` for each correct option; more than one means "choose N" (multi-select). |
 | `options[].explanation` | Why this option is right or wrong, or `null`. |
 | `explanation` | One explanation for the whole question, or `null`. Set instead of the per-option explanations (which are then all `null`) for multi-select questions and for questions whose per-option explanations in the source are unusable (see below). |
+| `correctedFrom` | `null`, or the letters the course marks as correct when the marks were corrected after review (see `answerOverrides` below). |
 
 Every question has at least two options, at least one correct option and an
 explanation (per option or per question); `npm run build` reports any that does not.
@@ -100,6 +104,23 @@ unused overall explanation is reported by `npm run build`; after comparing the
 two, list its id in the course file (`courses/<slug>.json`) under
 `explanationOverrides.overall` (use the overall explanation) or
 `explanationOverrides.perOption` (keep the per-option ones).
+
+The course can also mark a wrong option as correct. `npm run build` reports
+every question whose number of correct answers does not match its text (no
+"Select TWO", or another number). After checking the explanations, list its id
+in the course file under `answerOverrides`:
+
+```json
+"answerOverrides": {
+  "confirmed": ["m03-q02"],
+  "corrected": { "m03-q04": { "from": "AC", "to": "A" } }
+}
+```
+
+`confirmed` means the marks are right. `corrected` replaces them everywhere
+(Markdown, PDFs, JSON); `from` is what the course marks today, so the build
+reports the entry instead of applying it if the course changes. Questions with
+several correct answers get a "(Select TWO.)" when the course leaves it out.
 
 Courses are configured in [`courses/`](courses/) (name + outline URL). With a
 single course file the `--course <slug>` option can be omitted.
@@ -127,6 +148,10 @@ single course file the `--course <slug>` option can be omitted.
   answer and explanation, and reads the PDF back to report page count, module
   start pages and question labels stranded at a page bottom. Full report:
   `build/<course>/report.txt`.
+- **Practice PDF** ([`src/practice.js`](src/practice.js)) — built from the
+  question bank: the questions by module, then the answers by module, each
+  module on a new page. Circles mean one correct answer, squares several.
+  It is read back to check that every question and answer is in it.
 - **PDF** ([`src/pdf.js`](src/pdf.js)) — black-on-white print CSS, A4, page
   numbers, PDF bookmarks, each module, each module section and each answer key
   on a new page, link URLs printed next to the link text.

@@ -119,10 +119,54 @@ function clean(s) {
  */
 function unglue(s) {
   return s
-    .replace(/([a-z)])([.?!])([A-Z][a-z])/g, '$1$2 $3')
+    .replace(/([a-z)]|[A-Z][A-Z\d])([.?!])([A-Z][a-z])/g, '$1$2 $3') // also "AWS.Which", "EC2.The"
     .replace(/([a-z]{3,}):([A-Z][a-z]+)(?=[\s,.;!?)]|$)/g, '$1: $2')
     .replace(/\)([A-Z][a-z])/g, ') $1')
     .replace(/([a-z]{2})(An?|The)(?= [a-z])/g, '$1 $2');
+}
+
+/**
+ * Requirement lists inside a question ("…the following criteria: <items> Which service…?") lose their markup
+ * in the source. unglueList puts back the sentence breaks between items that were glued with no marker at all
+ * ("storage capacityHigh durability"). Only after that intro: elsewhere "word + Capital" can be an identifier
+ * ("maxItems"), and names like "CloudWatch" start with a capital, so they never match.
+ */
+const LIST_INTRO = /\bfollowing (?:criteria|requirements):/i;
+function unglueList(s) {
+  const m = s.match(LIST_INTRO);
+  if (!m) return s;
+  const at = m.index + m[0].length;
+  return s.slice(0, at) + s.slice(at)
+    .replace(/\b([a-z]{3,}|[A-Z]{2,}s)(?=[A-Z][a-z])/g, '$1. ')
+    .replace(/\b([a-z]{3,})(?=\d+-[a-z])/g, '$1. ');
+}
+
+/** Question text as Markdown: the items of a requirement list become bullets. The question bank keeps one line. */
+function questionMarkdown(question) {
+  const m = question.match(/^([^\n]*\bfollowing (?:criteria|requirements):)\s*([^\n]+?)\s+((?:Which|What|How)\b(?:[^.?\n]|\.\d)*\?[^\n]*)$/i);
+  if (!m) return question;
+  const items = m[2].split(/(?<=\.)\s+(?=[A-Z\d])/).map((i) => i.replace(/\.$/, ''));
+  return items.length < 2 ? question : `${m[1]}\n\n${items.map((i) => `- ${i}`).join('\n')}\n\n${m[3]}`;
+}
+
+/** How many answers the question text asks for: "(Select TWO.)" -> 2, "select all" -> 'all', nothing -> 0. */
+const COUNTS = ['ZERO', 'ONE', 'TWO', 'THREE', 'FOUR', 'FIVE', 'SIX'];
+function selectHint(text) {
+  if (/\b(?:select|choose) all\b/i.test(text)) return 'all';
+  const m = text.match(/\b(?:select|choose) (two|three|four|five|six|[2-6])\b/i);
+  return m ? Number(m[1]) || COUNTS.indexOf(m[1].toUpperCase()) : 0;
+}
+
+/** Drops "The correct two response options are: <the correct options>" from an overall explanation. */
+function dropAnswerList(explanation, options) {
+  const opener = explanation.match(/^the correct (?:\w+ )?(?:response |answer )?options? (?:is|are):\s*/i);
+  if (!opener) return explanation;
+  let rest = explanation.slice(opener[0].length);
+  for (const o of options.filter((x) => x.correct)) {
+    if (!rest.startsWith(o.text)) return explanation;
+    rest = rest.slice(o.text.length).replace(/^[\s.,;]+/, '');
+  }
+  return rest || explanation;
 }
 
 /**
@@ -181,8 +225,9 @@ const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
  *   level: heading level of the module title (1 standalone, 2 inside a course doc)
  *   module: module number, for question ids ("m01-q06")
  *   overrides: { overall: Set<id>, perOption: Set<id> } — reviewed explanation choices (see pickExplanation)
+ *              { confirmed: Set<id>, corrected: { <id>: { from, to } } } — reviewed answers (see reviewAnswers)
  * @returns {{ markdown: string, questions: object[], warnings: string[], stats: object, droppedText: string }}
- *   questions: [{ id, number, lesson, question, options: [{ key, text, correct, explanation }], explanation }]
+ *   questions: [{ id, number, lesson, question, options: [{ key, text, correct, explanation }], explanation, correctedFrom }]
  *   — the data behind the answer key (same text), exported as the question bank by scripts/build.js.
  */
 function convertModule(course, { level = 1, module = 0, overrides = {} } = {}) {
@@ -254,23 +299,57 @@ function convertModule(course, { level = 1, module = 0, overrides = {} } = {}) {
         correct: !!a.correct,
         explanation: unglue(text(a.feedback)) || null,
       }));
-      const overall = unglue(meaningfulFeedback(text(b.rightFeedback)));
+      const { question, correctedFrom } = reviewAnswers({ id, n, options, question: unglueList(unglue(html(b.question))) });
+      const overall = dropAnswerList(unglue(meaningfulFeedback(text(b.rightFeedback))), options);
       const picked = pickExplanation({ id, n, options, overall, right: text(b.rightFeedback), wrong: text(b.wrongFeedback) });
       const explanation = picked === 'overall' ? overall || null : null;
       if (explanation) options.forEach((o) => { o.explanation = null; });
-      const q = { id, number: n, lesson: ctx.lesson, question: unglue(html(b.question)), options, explanation };
+      const q = { id, number: n, lesson: ctx.lesson, question, options, explanation, correctedFrom };
       questions.push(q);
       if (!q.question) warnings.push(`Question ${n} has no question text`);
       if (options.length < 2 || options.some((o) => !o.text)) warnings.push(`Question ${n} has fewer than 2 options or an empty option`);
       const correct = options.filter((o) => o.correct);
       return [
         `**Question ${n}**`,
-        q.question,
+        questionMarkdown(q.question),
         `*Choose ${correct.length || 1}.*`,
         options.map((o) => `- ${o.key}. ${o.text}`).join('\n'),
       ].join('\n\n');
     },
   };
+
+  /**
+   * The course sometimes marks a wrong option as correct. The visible symptom: the number of correct answers does
+   * not match what the question asks for. Those questions are reported until their id is reviewed in the course
+   * file: "confirmed" (the marks are right, only the hint is missing) or "corrected" ({ from: "AC", to: "A" }).
+   * `from` is what the course marks, so a correction stops applying (and is reported) if the course changes.
+   * Adds the missing "(Select TWO.)". correctedFrom: the letters the course marks, or null if not corrected.
+   */
+  function reviewAnswers({ id, n, options, question }) {
+    const marked = options.filter((o) => o.correct).map((o) => o.key);
+    const fix = overrides.corrected?.[id];
+    let correctedFrom = null;
+    if (fix) {
+      const valid = fix.to && [...fix.to].every((k) => options.some((o) => o.key === k));
+      if (marked.join('') !== fix.from || !valid) {
+        warnings.push(`Question ${n} (${id}): answerOverrides.corrected does not fit — the course marks ${marked.join('')}, `
+          + `the entry is from "${fix.from}" to "${fix.to}". Not applied: review the question again`);
+      } else {
+        options.forEach((o) => { o.correct = fix.to.includes(o.key); });
+        correctedFrom = marked;
+      }
+    }
+    const count = options.filter((o) => o.correct).length;
+    const hint = selectHint(question);
+    const mismatch = hint !== 'all' && hint !== (count > 1 ? count : 0);
+    const confirmed = !!overrides.confirmed?.has(id);
+    if (confirmed && !mismatch) warnings.push(`Question ${n} (${id}) is listed as "confirmed" in answerOverrides but has nothing to confirm`);
+    if (mismatch && !confirmed && !correctedFrom) {
+      warnings.push(`Question ${n} (${id}) marks ${marked.join(', ') || 'nothing'} as correct but its text `
+        + `${hint ? `asks for ${hint}` : 'does not say "Select N"'} — check the explanations and add ${id} to "answerOverrides" in the course file`);
+    }
+    return { question: count > 1 && !hint ? `${question} (Select ${COUNTS[count] || count}.)` : question, correctedFrom };
+  }
 
   /**
    * A question has per-option explanations (option feedback) and/or one overall explanation (rightFeedback).
@@ -349,7 +428,7 @@ function convertModule(course, { level = 1, module = 0, overrides = {} } = {}) {
 
   if (questions.length) {
     out.push(`${H(level + 1)} Answer key`);
-    for (const { number: n, options, explanation } of questions) {
+    for (const { number: n, options, explanation, correctedFrom } of questions) {
       const correct = options.filter((o) => o.correct).map((o) => o.key);
       if (!correct.length) warnings.push(`Question ${n} has no correct answer marked`);
       const lines = [`**Question ${n} — ${correct.join(', ') || '?'}**`];
@@ -360,6 +439,7 @@ function convertModule(course, { level = 1, module = 0, overrides = {} } = {}) {
       if (notes.length) lines.push(notes.join('\n'));
       else if (explanation) lines.push(`- ${explanation}`);
       else warnings.push(`Question ${n} has no explanation in the answer key`);
+      if (correctedFrom) lines[lines.length - 1] += `\n- *Note: corrected. The course marks ${correctedFrom.join(' and ')} as correct.*`;
       out.push(lines.join('\n\n'));
     }
   }
@@ -367,4 +447,4 @@ function convertModule(course, { level = 1, module = 0, overrides = {} } = {}) {
   return { markdown: tidyMd(out.join('\n\n')) + '\n', questions, warnings, stats, droppedText: dropped.join('\n') };
 }
 
-module.exports = { convertModule, NAV_PATTERNS, JUNK_ALT };
+module.exports = { convertModule, questionMarkdown, NAV_PATTERNS, JUNK_ALT };

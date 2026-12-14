@@ -7,6 +7,7 @@ output/
 └── <Course name>/
     ├── Markdown/<Course name>.md
     ├── PDF/<Course name>.pdf
+    ├── PDF/<Course name> - Practice questions.pdf
     └── Questions/<Course name>.json   (question bank, format in ../README.md)
 ```
 
